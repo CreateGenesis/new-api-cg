@@ -343,6 +343,7 @@ const SENSITIVE_FORM_FIELDS = [
   'tls_insecure_skip_verify',
   'pass_through_body_enabled',
   'responses_websocket_enabled',
+  'msh_cache_write_headers',
   'system_prompt',
   'system_prompt_override',
   'allow_service_tier',
@@ -5031,6 +5032,34 @@ export function ChannelMutateDrawer({
                 disabled={sensitiveLocked}
                 className='space-y-4 disabled:opacity-60'
               >
+                <FormField
+                  control={form.control}
+                  name='msh_cache_write_headers'
+                  render={({ field }) => (
+                    <FormItem className='flex items-center justify-between gap-4 px-4 py-3'>
+                      <div className='space-y-0.5'>
+                        <FormLabel>
+                          {t('Fill missing Msh cache write response headers')}
+                        </FormLabel>
+                        <FormDescription>
+                          {t(
+                            'Filling missing headers may delay the start of streaming responses.'
+                          )}
+                        </FormDescription>
+                      </div>
+                      <FormControl>
+                        <Switch
+                          checked={field.value === true}
+                          onCheckedChange={field.onChange}
+                          disabled={sensitiveLocked || isSubmitting}
+                          onBlur={field.onBlur}
+                          name={field.name}
+                          ref={field.ref}
+                        />
+                      </FormControl>
+                    </FormItem>
+                  )}
+                />
                 <ResponsesWebSocketSetting
                   channelType={currentType}
                   supported={responsesWebsocketSupported}

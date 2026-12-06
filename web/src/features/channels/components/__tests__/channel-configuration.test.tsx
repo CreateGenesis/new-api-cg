@@ -2895,6 +2895,36 @@ test('saved fork video restrictions remain editable in the official request sect
   )
 })
 
+test.each([undefined, true])(
+  'editing a channel with Msh headers set to %s lets an admin toggle and save the setting',
+  async (enabled) => {
+    editingChannel.setting = JSON.stringify({
+      msh_cache_write_headers: enabled,
+    })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    const requestTab = screen.getByRole('tab', { name: /Request & Response/ })
+    await user.click(requestTab)
+    const toggle = screen.getByRole('switch', {
+      name: 'Fill missing Msh cache write response headers',
+    })
+    expect(toggle).toHaveAttribute('aria-checked', String(enabled === true))
+    toggle.focus()
+    await user.keyboard(' ')
+    expect(toggle).toHaveAttribute('aria-checked', String(enabled !== true))
+    await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    const payload = put.mock.calls[0]?.[1] as { setting: string }
+    expect(JSON.parse(payload.setting).msh_cache_write_headers).toBe(
+      enabled ? undefined : true
+    )
+  }
+)
+
 test('response mappings and input token routing remain available in the official routing section', async () => {
   editingChannel.settings = JSON.stringify({
     response_model_mapping: {

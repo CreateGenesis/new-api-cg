@@ -205,6 +205,7 @@ export interface ChannelSettings {
   proxy_fallback_direct?: boolean
   pass_through_body_enabled?: boolean
   responses_websocket_enabled?: boolean
+  msh_cache_write_headers?: boolean
   system_prompt?: string
   system_prompt_override?: boolean
   http_protocol?: 'auto' | 'http1' | string

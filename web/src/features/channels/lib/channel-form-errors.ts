@@ -45,6 +45,7 @@ const ADVANCED_SETTINGS_FIELDS = new Set<FieldPath<ChannelFormValues>>([
   'kimi_k3_official_compatibility',
   'glm_5_3_official_compatibility',
   'responses_websocket_enabled',
+  'msh_cache_write_headers',
   'proxy',
   'proxy_fallback_direct',
   'http_protocol',
