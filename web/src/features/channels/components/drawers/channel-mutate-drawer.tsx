@@ -5037,16 +5037,9 @@ export function ChannelMutateDrawer({
                   name='msh_cache_write_headers'
                   render={({ field }) => (
                     <FormItem className='flex items-center justify-between gap-4 px-4 py-3'>
-                      <div className='space-y-0.5'>
-                        <FormLabel>
-                          {t('Fill missing Msh cache write response headers')}
-                        </FormLabel>
-                        <FormDescription>
-                          {t(
-                            'Filling missing headers may delay the start of streaming responses.'
-                          )}
-                        </FormDescription>
-                      </div>
+                      <FormLabel>
+                        {t('Fill missing Msh cache write response headers')}
+                      </FormLabel>
                       <FormControl>
                         <Switch
                           checked={field.value === true}

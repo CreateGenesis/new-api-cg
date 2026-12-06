@@ -2751,7 +2751,6 @@
     "Filled {{count}} model(s)": "{{count}} modèle(s) rempli(s)",
     "Filled {{count}} related model(s)": "{{count}} modèle(s) associé(s) rempli(s)",
     "Filter": "Filtre",
-    "Filling missing headers may delay the start of streaming responses.": "L’ajout des en-têtes manquants peut retarder le début des réponses en flux.",
     "Filter by API key...": "Filtrer par clé API...",
     "Filter by channel ID": "Filtrer par ID de canal",
     "Filter by group": "Filtrer par groupe",

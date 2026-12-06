@@ -2751,7 +2751,6 @@
     "Filled {{count}} model(s)": "{{count}} 個のモデルを補完しました",
     "Filled {{count}} related model(s)": "{{count}} 個の関連モデルを補完しました",
     "Filter": "フィルター",
-    "Filling missing headers may delay the start of streaming responses.": "不足しているヘッダーを補完すると、ストリーミング応答の開始が遅れる場合があります。",
     "Filter by API key...": "APIキーでフィルター...",
     "Filter by channel ID": "チャネルIDでフィルター",
     "Filter by group": "グループでフィルター",

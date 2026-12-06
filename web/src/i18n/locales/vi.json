@@ -2751,7 +2751,6 @@
     "Filled {{count}} model(s)": "Đã điền {{count}} mô hình",
     "Filled {{count}} related model(s)": "Đã điền {{count}} mô hình liên quan",
     "Filter": "Lọc",
-    "Filling missing headers may delay the start of streaming responses.": "Việc bổ sung tiêu đề còn thiếu có thể làm chậm thời điểm bắt đầu phản hồi dạng luồng.",
     "Filter by API key...": "Lọc theo khóa API...",
     "Filter by channel ID": "Lọc theo ID kênh",
     "Filter by group": "Lọc theo nhóm",

@@ -2751,7 +2751,6 @@
     "Filled {{count}} model(s)": "已填充 {{count}} 個模型",
     "Filled {{count}} related model(s)": "已填充 {{count}} 個關聯模型",
     "Filter": "篩選",
-    "Filling missing headers may delay the start of streaming responses.": "補齊回應標頭可能延遲串流回應的開始。",
     "Filter by API key...": "按 API 金鑰篩選...",
     "Filter by channel ID": "按渠道 ID 篩選",
     "Filter by group": "按分組篩選",
