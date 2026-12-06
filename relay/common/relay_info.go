@@ -79,7 +79,6 @@ type ChannelMeta struct {
 	ParamOverride        map[string]any
 	HeadersOverride      map[string]any
 	ChannelSetting       dto.ChannelSettings
-	MshCacheWriteUsage   *MshCacheWriteUsage // per-attempt HTTP response metadata
 	ChannelOtherSettings dto.ChannelOtherSettings
 	UpstreamModelName    string
 	IsModelMapped        bool
@@ -198,6 +197,7 @@ type RelayInfo struct {
 	SimulatedModelCacheInfo    *SimulatedModelCacheInfo
 	SimulatedCacheWriteSettled bool
 	SimulatedCacheWriteAudit   map[string]any
+	MshCacheWriteUsage         *MshCacheWriteUsage // per-attempt HTTP response metadata
 	// RequestPluginSteps is the audit of request plugin runs.
 	// RequestPluginSteps is the audit of the request plugin runs, every
 	// stage and attempt in order.

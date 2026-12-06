@@ -167,6 +167,7 @@ func TestBeginUpstreamAttemptRestoresAttemptScopedState(t *testing.T) {
 	info.KimiK3MatchedStopSequence = "<stop>"
 	info.UpstreamRequestBodySize = 1234
 	info.SimulatedModelCacheInfo = &SimulatedModelCacheInfo{Mode: "leaked"}
+	info.MshCacheWriteUsage = &MshCacheWriteUsage{OneHour: "256"}
 	info.UsageTokenLimitAudit = &UsageTokenLimitAudit{Input: &UsageTokenLimitDirectionAudit{Original: 999}}
 	info.RequestConversionChain = []types.RelayFormat{types.RelayFormatOpenAIResponses, types.RelayFormatClaude}
 	info.FinalRequestRelayFormat = types.RelayFormatClaude
@@ -185,6 +186,7 @@ func TestBeginUpstreamAttemptRestoresAttemptScopedState(t *testing.T) {
 
 	info.BeginUpstreamAttempt(ctx)
 
+	require.Nil(t, info.MshCacheWriteUsage)
 	require.Equal(t, "client-model", info.OriginModelName)
 	require.Equal(t, "/v1/responses?client=1", info.RequestURLPath)
 	require.False(t, info.IsStream)
