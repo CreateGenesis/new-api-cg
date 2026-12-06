@@ -240,6 +240,9 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		}
 	}
 
+	msh := beginMshResponse(c, info, httpResp)
+	defer msh.close(c)
+
 	recorder := beginSimulatedModelCacheRecorder(c, info, cacheAttempt, httpResp)
 	usage, newAPIError := adaptor.DoResponse(c, httpResp, info)
 	if newAPIError != nil {
@@ -256,6 +259,10 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 			return policyErr
 		}
 	}
+	if err := msh.deliver(c, info); err != nil {
+		return err
+	}
+
 	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
 	return nil
 }

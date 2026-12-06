@@ -199,6 +199,9 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 		return nil, newApiErr
 	}
 
+	msh := beginMshResponse(c, info, httpResp)
+	defer msh.close(c)
+
 	recorder := beginSimulatedModelCacheRecorder(c, info, cacheAttempt, httpResp)
 	var usage *dto.Usage
 	var newApiErr *types.NewAPIError
@@ -222,6 +225,10 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 			return nil, policyErr
 		}
 	}
+	if err := msh.deliver(c, info); err != nil {
+		return nil, err
+	}
+
 	return usage, nil
 }
 

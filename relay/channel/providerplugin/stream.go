@@ -76,7 +76,7 @@ func (a *Adaptor) newStreamConverter(c *gin.Context, info *relaycommon.RelayInfo
 		upstream:     upstream,
 		session:      session,
 		clientStream: info.IsStream,
-		disablePing:  info.DisablePing,
+		disablePing:  info.DisablePing || info.MshCacheWriteHeadersEnabled(),
 	}
 }
 

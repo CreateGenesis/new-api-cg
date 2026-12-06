@@ -3,7 +3,6 @@ package openai
 import (
 	"fmt"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
-	"io"
 	"net/http"
 	"strings"
 
@@ -581,7 +580,7 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	defer service.CloseResponseBodyGracefully(resp)
 
 	var simpleResponse dto.OpenAITextResponse
-	responseBody, err := io.ReadAll(resp.Body)
+	responseBody, err := info.ReadUsageResponseBody(resp)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
 	}

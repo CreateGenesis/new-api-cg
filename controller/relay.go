@@ -194,6 +194,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}()
 
 	var videoVariants *videoRequestVariants
+	var stopKeepAlive func()
 	if c.GetBool("video_compatibility_deferred") {
 		videoVariants, err = newVideoRequestVariants(c, relayFormat)
 		if err != nil {
@@ -212,8 +213,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	} else {
 		generalSettings := operation_setting.GetGeneralSetting()
 		if relayFormat == types.RelayFormatClaude && relayInfo.IsStream && generalSettings.PingIntervalEnabled {
-			stopKeepAlive := helper.StartStreamKeepAlive(c, time.Duration(generalSettings.PingIntervalSeconds)*time.Second)
-			defer stopKeepAlive()
+			if setting, selected := common.GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting); selected && !setting.MshCacheWriteHeaders {
+				stopKeepAlive = helper.StartStreamKeepAlive(c, time.Duration(generalSettings.PingIntervalSeconds)*time.Second)
+				defer stopKeepAlive()
+			}
 		}
 
 		if newAPIError = relay.PrepareRequestBilling(c, relayInfo); newAPIError != nil {
@@ -356,6 +359,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			relayInfo.PerformanceBusinessRejection = false
 			relayInfo.PerformanceOutputTokens = 0
 			relayInfo.BeginUpstreamAttempt(c)
+			if stopKeepAlive != nil && relayInfo.MshCacheWriteHeadersEnabled() {
+				stopKeepAlive()
+				stopKeepAlive = nil
+			}
 			responseModelWriter := relaycommon.WrapResponseModelWriter(c, relayInfo)
 			service.BeginRelayDebugAttempt(c, "relay", relayDebugAttemptMeta(c, channel))
 			finishReply := requestplugin.Reply(c, relayFormat, relayInfo)

@@ -323,6 +323,9 @@ func StreamScannerHandlerWithOptions(c *gin.Context, resp *http.Response, info *
 				defer writeMutex.Unlock()
 				// Only adapter payload writes block retry; headers and keepalive pings do not.
 				responseSize := c.Writer.Size()
+				if info.ChannelMeta != nil {
+					info.MshCacheWriteUsage.Observe(data)
+				}
 				dataHandler(data, sr)
 				if c.Writer.Size() > responseSize {
 					payloadSent = true

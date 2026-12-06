@@ -157,6 +157,9 @@ func (s *uncertainCacheWriteSettlement) Settle(quota int) error {
 
 func TestSimulatedCacheWriteChatRelay(t *testing.T) {
 	service.InitHttpClient()
+	oldStreamTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldStreamTimeout })
 	server := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
 	oldRedis, oldEnabled := common.RDB, common.RedisEnabled
@@ -171,11 +174,13 @@ func TestSimulatedCacheWriteChatRelay(t *testing.T) {
 
 	for _, test := range []struct {
 		name, cacheOption, bypassReason                      string
-		nativeWrite, uncertain, redisDown                    bool
+		nativeWrite, uncertain, redisDown, stream            bool
 		channel, upstreamStatus, wantQuota, write5m, write1h int
 	}{
 		{name: "local 1h", cacheOption: `{"mode":"implicit","ttl":"1h"}`, channel: 30, wantQuota: 606, write1h: 256},
 		{name: "default 5m", channel: 31, wantQuota: 350, write5m: 256},
+		{name: "local 5m SSE headers", channel: 38, stream: true, wantQuota: 350, write5m: 256},
+		{name: "local 1h SSE headers", channel: 39, stream: true, cacheOption: `{"mode":"implicit","ttl":"1h"}`, wantQuota: 606, write1h: 256},
 		{name: "upstream owns write", cacheOption: `{"ttl":"5m"}`, channel: 32, nativeWrite: true, wantQuota: 606, write1h: 256},
 		{name: "invalid TTL", cacheOption: `{"ttl":"30m"}`, channel: 33},
 		{name: "upstream failure", channel: 34, upstreamStatus: http.StatusBadGateway},
@@ -199,6 +204,15 @@ func TestSimulatedCacheWriteChatRelay(t *testing.T) {
 					w.Header().Set(cacheWrite5mHeader, "0")
 					w.Header().Set(cacheWrite1hHeader, "256")
 				}
+				if test.stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, strings.Join([]string{
+						`data: {"id":"chat-test","object":"chat.completion.chunk","model":"kimi-k3.1-pro","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`,
+						`data: {"id":"chat-test","object":"chat.completion.chunk","model":"kimi-k3.1-pro","choices":[],"usage":{"prompt_tokens":300,"completion_tokens":10,"total_tokens":310}}`,
+						"data: [DONE]", "",
+					}, "\n\n"))
+					return
+				}
 				_, _ = io.WriteString(w, `{"id":"chat-test","object":"chat.completion","model":"kimi-k3.1-pro","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":300,"completion_tokens":10,"total_tokens":310}}`)
 			}))
 			defer upstream.Close()
@@ -215,6 +229,9 @@ func TestSimulatedCacheWriteChatRelay(t *testing.T) {
 			if test.cacheOption != "" {
 				body += `,"prompt_cache_options":` + test.cacheOption
 			}
+			if test.stream {
+				body += `,"stream":true,"stream_options":{"include_usage":true}`
+			}
 			body += "}"
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
 			c.Request.Header.Set("Content-Type", "application/json")
@@ -225,6 +242,7 @@ func TestSimulatedCacheWriteChatRelay(t *testing.T) {
 			common.SetContextKey(c, constant.ContextKeyChannelKey, "upstream-key")
 			common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
 			common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{MshCacheWriteHeaders: test.stream})
 			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{
 				SimulatedModelCache: &dto.SimulatedModelCacheSettings{WriteBilling: true},
 			})
@@ -259,12 +277,312 @@ func TestSimulatedCacheWriteChatRelay(t *testing.T) {
 			require.Len(t, captured, 1)
 			assert.False(t, gjson.GetBytes(<-captured, "prompt_cache_options").Exists())
 			assert.Equal(t, []int{test.wantQuota}, settler.settled)
-			assert.Equal(t, fmt.Sprint(test.write5m), response.Header().Get(cacheWrite5mHeader))
-			assert.Equal(t, fmt.Sprint(test.write1h), response.Header().Get(cacheWrite1hHeader))
-			assert.EqualValues(t, test.write5m+test.write1h, gjson.Get(response.Body.String(), "usage.prompt_tokens_details.cache_write_tokens").Int())
+			result := response.Result()
+			defer result.Body.Close()
+			assert.Equal(t, fmt.Sprint(test.write5m), result.Header.Get(cacheWrite5mHeader))
+			assert.Equal(t, fmt.Sprint(test.write1h), result.Header.Get(cacheWrite1hHeader))
+			payload := response.Body.Bytes()
+			if test.stream {
+				assert.Contains(t, response.Body.String(), "data: [DONE]\n\n")
+				frames := splitSimulatedModelCacheSSEChunks(payload)
+				require.GreaterOrEqual(t, len(frames), 3)
+				var ok bool
+				payload, ok = simulatedModelCacheSSEData(frames[len(frames)-2])
+				require.True(t, ok)
+			}
+			assert.EqualValues(t, test.write5m+test.write1h, gjson.GetBytes(payload, "usage.prompt_tokens_details.cache_write_tokens").Int())
 			if test.bypassReason != "" {
 				assert.Equal(t, test.bypassReason, info.SimulatedCacheWriteAudit["bypass_reason"])
 			}
+		})
+	}
+}
+
+func TestMshBufferedResponseSpill(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		discard  bool
+		overflow bool
+	}{
+		{name: "replay"},
+		{name: "discard", discard: true},
+		{name: "size limit", discard: true, overflow: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Writer.Header().Set("X-Before", "retained")
+			writer := newMshResponseWriter(c.Writer)
+			writer.limit = 1 << 20
+			defer writer.close()
+
+			const header = "Msh-Usage-Cache-Write-Tokens-1h"
+			writer.WriteHeader(http.StatusAccepted)
+			writer.Header().Set("Content-Type", "text/event-stream")
+			prefix := strings.Repeat("data: worker\n\n", 8*1024)
+			trailer := strings.Repeat("data: usage\n\n", 16*1024) + "data: [DONE]\n\n"
+			written, err := writer.WriteString(prefix)
+			require.NoError(t, err)
+			require.Len(t, prefix, written)
+			writer.Flush()
+			written, err = writer.Write([]byte(trailer))
+			require.NoError(t, err)
+			require.Len(t, trailer, written)
+			require.NotNil(t, writer.file)
+			spilledFile := writer.file.Name()
+			writer.Header().Set(header, "256")
+			assert.False(t, writer.Written())
+			assert.False(t, response.Flushed)
+			assert.Empty(t, response.Header().Get(header))
+			assert.Zero(t, response.Body.Len())
+
+			if test.overflow {
+				_, err := writer.Write(make([]byte, 1<<20))
+				require.Error(t, err)
+				assert.ErrorIs(t, writer.flushResponse(), err)
+			}
+			if test.discard {
+				writer.close()
+				assert.NoFileExists(t, spilledFile)
+				assert.Empty(t, response.Header().Get(header))
+				assert.Zero(t, response.Body.Len())
+				return
+			}
+
+			require.NoError(t, writer.flushResponse())
+			writer.close()
+			assert.NoFileExists(t, spilledFile)
+			result := response.Result()
+			defer result.Body.Close()
+			assert.Equal(t, http.StatusAccepted, result.StatusCode)
+			assert.Equal(t, "retained", result.Header.Get("X-Before"))
+			assert.Equal(t, "256", result.Header.Get(header))
+			assert.True(t, response.Body.String() == prefix+trailer, "replay changed the response body")
+			assert.True(t, response.Flushed)
+		})
+	}
+}
+
+func setupMshRelayTest(t *testing.T) {
+	t.Helper()
+	service.InitHttpClient()
+	oldBatch, oldLog, oldForceStream := common.BatchUpdateEnabled, common.LogConsumeEnabled, constant.ForceStreamOption
+	oldStreamTimeout := constant.StreamingTimeout
+	common.BatchUpdateEnabled, common.LogConsumeEnabled, constant.ForceStreamOption = true, false, false
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() {
+		common.BatchUpdateEnabled, common.LogConsumeEnabled, constant.ForceStreamOption = oldBatch, oldLog, oldForceStream
+		constant.StreamingTimeout = oldStreamTimeout
+	})
+}
+
+const (
+	mshRelayTestModel = "kimi-k3.1-pro"
+	mshRelayHeader5m  = "Msh-Usage-Cache-Write-Tokens-5m"
+	mshRelayHeader1h  = "Msh-Usage-Cache-Write-Tokens-1h"
+)
+
+func newMshRelayTestContext(t *testing.T, url, path, body string, format types.RelayFormat, channelType int, enabled bool) (*gin.Context, *relaycommon.RelayInfo, *httptest.ResponseRecorder) {
+	t.Helper()
+	response := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(response)
+	c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, mshRelayTestModel)
+	common.SetContextKey(c, constant.ContextKeyChannelType, channelType)
+	common.SetContextKey(c, constant.ContextKeyChannelId, 37)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, url)
+	common.SetContextKey(c, constant.ContextKeyChannelKey, "upstream-key")
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+	common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+	common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{MshCacheWriteHeaders: enabled})
+	req, err := helper.GetAndValidateRequest(c, format)
+	require.NoError(t, err)
+	info, err := relaycommon.GenRelayInfo(c, format, req, nil)
+	require.NoError(t, err)
+	_, err = helper.ModelPriceHelper(c, info, 300, &types.TokenCountMeta{})
+	require.NoError(t, err)
+	info.Billing = &recordedSettlement{}
+	return c, info, response
+}
+
+type mshStreamFlushObserver struct {
+	gin.ResponseWriter
+	firstFlush chan struct{}
+	once       sync.Once
+}
+
+func (w *mshStreamFlushObserver) Flush() {
+	w.ResponseWriter.Flush()
+	if w.Size() > 0 {
+		w.once.Do(func() { close(w.firstFlush) })
+	}
+}
+
+func TestMshCacheWriteHeadersChatRelay(t *testing.T) {
+	setupMshRelayTest(t)
+
+	const (
+		modelName    = mshRelayTestModel
+		header5m     = mshRelayHeader5m
+		header1h     = mshRelayHeader1h
+		write5m      = `,"prompt_tokens_details":{"cache_write_tokens":256},"cache_creation":{"ephemeral_5m_input_tokens":256,"ephemeral_1h_input_tokens":0}`
+		write1h      = `,"prompt_tokens_details":{"cache_write_tokens":256},"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":256}`
+		writeBoth    = `,"prompt_tokens_details":{"cache_write_tokens":256},"cache_creation":{"ephemeral_5m_input_tokens":128,"ephemeral_1h_input_tokens":128}`
+		writeTotal   = `,"prompt_tokens_details":{"cache_write_tokens":256}`
+		writeZero    = `,"prompt_tokens_details":{"cache_write_tokens":0}`
+		invalidSplit = `,"prompt_tokens_details":{"cache_write_tokens":256},"cache_creation":{"ephemeral_5m_input_tokens":-1,"ephemeral_1h_input_tokens":257}`
+	)
+
+	for _, test := range []struct {
+		name, cacheUsage, in5m, in1h, want5m, want1h string
+		stream, includeUsage, disabled               bool
+	}{
+		{name: "JSON real split overrides requested TTL", cacheUsage: write5m, want5m: "256", want1h: "0"},
+		{name: "JSON preserves native headers", cacheUsage: write5m, in5m: "0", in1h: "256", want5m: "0", want1h: "256"},
+		{name: "JSON explicit zero total", cacheUsage: writeZero, want5m: "0", want1h: "0"},
+		{name: "JSON invalid split", cacheUsage: invalidSplit},
+		{name: "JSON unknown split", cacheUsage: writeTotal},
+		{name: "JSON partial native header and total", cacheUsage: writeTotal, in5m: "64", want5m: "64", want1h: "192"},
+		{name: "SSE only native 1h header", stream: true, cacheUsage: writeTotal, in1h: "200", want5m: "56", want1h: "200"},
+		{name: "JSON missing cache usage"},
+		{name: "SSE actual split in terminal usage", stream: true, includeUsage: true, cacheUsage: writeBoth, want5m: "128", want1h: "128"},
+		{name: "SSE client opts out of usage", stream: true, cacheUsage: write1h, want5m: "0", want1h: "256"},
+		{name: "SSE preserves native headers", stream: true, includeUsage: true, cacheUsage: write1h, in5m: "256", in1h: "0", want5m: "256", want1h: "0"},
+		{name: "SSE unknown split", stream: true, includeUsage: true, cacheUsage: writeTotal},
+		{name: "SSE disabled with usage", stream: true, includeUsage: true, cacheUsage: write5m, disabled: true},
+		{name: "SSE disabled without usage", stream: true, cacheUsage: write5m, disabled: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			usage := `{"prompt_tokens":300,"completion_tokens":10,"total_tokens":310` + test.cacheUsage + `}`
+			captured := make(chan []byte, 1)
+			nativeStream := test.stream && test.in5m != "" && test.in1h != ""
+			firstFlush := make(chan struct{})
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				captured <- body
+				if test.in5m != "" {
+					w.Header().Set(header5m, test.in5m)
+				}
+				if test.in1h != "" {
+					w.Header().Set(header1h, test.in1h)
+				}
+				if !test.stream {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = fmt.Fprintf(w, `{"id":"chat-test","object":"chat.completion","model":%q,"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":%s}`, modelName, usage)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprintf(w, `data: {"id":"chat-test","object":"chat.completion.chunk","model":%q,"choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":null}]}`+"\n\n", modelName)
+				_, _ = fmt.Fprintf(w, `data: {"id":"chat-test","object":"chat.completion.chunk","model":%q,"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`+"\n\n", modelName)
+				_ = http.NewResponseController(w).Flush()
+				if nativeStream {
+					// With both upstream headers, the first chunk reaches the client before usage is available.
+					select {
+					case <-firstFlush:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				if gjson.GetBytes(body, "stream_options.include_usage").Bool() {
+					_, _ = fmt.Fprintf(w, `data: {"id":"chat-test","object":"chat.completion.chunk","model":%q,"choices":[],"usage":%s}`+"\n\n", modelName, usage)
+				}
+				_, _ = io.WriteString(w, "data: [DONE]\n\n")
+			}))
+			defer upstream.Close()
+
+			body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hello"}],"prompt_cache_options":{"mode":"implicit","ttl":"1h"},"stream":%t`, modelName, test.stream)
+			if test.stream {
+				body += fmt.Sprintf(`,"stream_options":{"include_usage":%t}`, test.includeUsage)
+			}
+			c, info, response := newMshRelayTestContext(t, upstream.URL, "/v1/chat/completions", body+"}", types.RelayFormatOpenAI, constant.ChannelTypeOpenAI, !test.disabled)
+			if nativeStream {
+				ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+				defer cancel()
+				c.Request = c.Request.WithContext(ctx)
+				c.Writer = &mshStreamFlushObserver{ResponseWriter: c.Writer, firstFlush: firstFlush}
+			}
+
+			require.Nil(t, TextHelper(c, info))
+			require.Len(t, captured, 1)
+			upstreamRequest := <-captured
+			assert.Equal(t, "1h", gjson.GetBytes(upstreamRequest, "prompt_cache_options.ttl").String())
+			result := response.Result()
+			defer result.Body.Close()
+			assert.Equal(t, http.StatusOK, result.StatusCode)
+			assert.Equal(t, test.want5m, result.Header.Get(header5m))
+			assert.Equal(t, test.want1h, result.Header.Get(header1h))
+			assert.Contains(t, response.Body.String(), `"content":"ok"`)
+			if test.stream {
+				assert.Equal(t, test.includeUsage || !test.disabled, gjson.GetBytes(upstreamRequest, "stream_options.include_usage").Bool())
+				assert.Contains(t, response.Body.String(), "data: [DONE]\n\n")
+				assert.Equal(t, test.includeUsage, strings.Contains(response.Body.String(), `"prompt_tokens":300`))
+			}
+		})
+	}
+}
+
+func TestMshCacheWriteHeadersResponsesAndMessagesRelay(t *testing.T) {
+	setupMshRelayTest(t)
+	const responses = `{"id":"resp_test","object":"response","status":"completed","model":"kimi-k3.1-pro","output":[{"id":"msg_test","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"prompt_cache_options":{"mode":"implicit","ttl":"5m"},"usage":{"input_tokens":300,"output_tokens":10,"total_tokens":310,"input_tokens_details":{"cache_write_tokens":256}}}`
+	const messagesUsage = `"input_tokens":204,"cache_creation_input_tokens":96,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":32,"ephemeral_1h_input_tokens":64}`
+	const message = `{"id":"msg_test","type":"message","role":"assistant","model":"kimi-k3.1-pro","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"output_tokens":10,` + messagesUsage + `}}`
+	responsesStream := "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n" +
+		"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":" + responses + "}\n\n"
+	messagesStream := strings.Join([]string{
+		`data: {"type":"message_start","message":{"id":"msg_test","type":"message","role":"assistant","model":"kimi-k3.1-pro","content":[],"usage":{"output_tokens":0,` + messagesUsage + `}}}`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}`,
+		`data: {"type":"content_block_stop","index":0}`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":10,"cache_creation_input_tokens":96}}`,
+		`data: {"type":"message_stop"}`,
+		"",
+	}, "\n\n")
+	const responsesRequest = `{"model":"kimi-k3.1-pro","input":"hello","prompt_cache_options":{"mode":"implicit","ttl":"1h"}`
+	const messagesRequest = `{"model":"kimi-k3.1-pro","max_tokens":32,"messages":[{"role":"user","content":"hello"}],"cache_control":{"type":"ephemeral","ttl":"1h"}`
+	const chatRequest = `{"model":"kimi-k3.1-pro","max_tokens":32,"messages":[{"role":"user","content":"hello"}]`
+
+	for _, test := range []struct {
+		name, path, upstreamPath, request, response, want5m, want1h, payload string
+		format                                                               types.RelayFormat
+		channelType                                                          int
+		stream                                                               bool
+		relay                                                                func(*gin.Context, *relaycommon.RelayInfo) *types.NewAPIError
+	}{
+		{"Responses JSON", "/v1/responses", "/v1/responses", responsesRequest, responses, "256", "0", `"text":"ok"`, types.RelayFormatOpenAIResponses, constant.ChannelTypeOpenAI, false, ResponsesHelper},
+		{"Responses SSE", "/v1/responses", "/v1/responses", responsesRequest, responsesStream, "256", "0", `"delta":"ok"`, types.RelayFormatOpenAIResponses, constant.ChannelTypeOpenAI, true, ResponsesHelper},
+		{"Messages JSON", "/v1/messages", "/v1/messages", messagesRequest, message, "32", "64", `"text":"ok"`, types.RelayFormatClaude, constant.ChannelTypeAnthropic, false, ClaudeHelper},
+		{"Messages SSE", "/v1/messages", "/v1/messages", messagesRequest, messagesStream, "32", "64", `"text":"ok"`, types.RelayFormatClaude, constant.ChannelTypeAnthropic, true, ClaudeHelper},
+		{"Messages upstream to Chat Completions SSE", "/v1/chat/completions", "/v1/messages", chatRequest, messagesStream, "32", "64", `"content":"ok"`, types.RelayFormatOpenAI, constant.ChannelTypeAnthropic, true, TextHelper},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != test.upstreamPath {
+					http.NotFound(w, r)
+					return
+				}
+				contentType := "application/json"
+				if test.stream {
+					contentType = "text/event-stream"
+				}
+				w.Header().Set("Content-Type", contentType)
+				_, _ = io.WriteString(w, test.response)
+			}))
+			defer upstream.Close()
+
+			body := test.request + fmt.Sprintf(`,"stream":%t}`, test.stream)
+			c, info, response := newMshRelayTestContext(t, upstream.URL, test.path, body, test.format, test.channelType, true)
+			require.Nil(t, test.relay(c, info))
+			result := response.Result()
+			defer result.Body.Close()
+			assert.Equal(t, http.StatusOK, result.StatusCode)
+			assert.Equal(t, test.want5m, result.Header.Get(mshRelayHeader5m))
+			assert.Equal(t, test.want1h, result.Header.Get(mshRelayHeader1h))
+			assert.Contains(t, response.Body.String(), test.payload)
 		})
 	}
 }

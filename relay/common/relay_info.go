@@ -79,6 +79,7 @@ type ChannelMeta struct {
 	ParamOverride        map[string]any
 	HeadersOverride      map[string]any
 	ChannelSetting       dto.ChannelSettings
+	MshCacheWriteUsage   *MshCacheWriteUsage // per-attempt HTTP response metadata
 	ChannelOtherSettings dto.ChannelOtherSettings
 	UpstreamModelName    string
 	IsModelMapped        bool

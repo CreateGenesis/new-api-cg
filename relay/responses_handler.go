@@ -84,6 +84,9 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		}
 	}
 
+	msh := beginMshResponse(c, info, httpResp)
+	defer msh.close(c)
+
 	recorder := beginSimulatedModelCacheRecorder(c, info, cacheAttempt, httpResp)
 	usage, newAPIError := adaptor.DoResponse(c, httpResp, info)
 	if newAPIError != nil {
@@ -107,6 +110,10 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 			}
 		}
 	}
+	if err := msh.deliver(c, info); err != nil {
+		return err
+	}
+
 	if info.RelayMode == relayconstant.RelayModeResponsesCompact {
 		originModelName := info.OriginModelName
 		originPriceData := info.PriceData

@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -45,6 +46,23 @@ func TestRelayKeepAliveDuringImagePreparation(t *testing.T) {
 	})
 	service.InitHttpClient()
 
+	for _, test := range []struct {
+		name    string
+		setting *dto.ChannelSettings
+		ping    bool
+	}{
+		{name: "selected channel with Msh disabled", setting: &dto.ChannelSettings{}, ping: true},
+		{name: "selected channel with Msh enabled", setting: &dto.ChannelSettings{MshCacheWriteHeaders: true}},
+		{name: "channel selection deferred"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			assertImagePreparationKeepAlive(t, test.setting, test.ping)
+		})
+	}
+}
+
+func assertImagePreparationKeepAlive(t *testing.T, setting *dto.ChannelSettings, wantPing bool) {
+	t.Helper()
 	imageRequested := make(chan struct{})
 	releaseImage := make(chan struct{})
 	var releaseOnce sync.Once
@@ -57,6 +75,9 @@ func TestRelayKeepAliveDuringImagePreparation(t *testing.T) {
 	engine := gin.New()
 	engine.POST("/v1/messages", func(c *gin.Context) {
 		common.SetContextKey(c, constant.ContextKeyOriginalModel, "claude-sonnet-4-20250514")
+		if setting != nil {
+			common.SetContextKey(c, constant.ContextKeyChannelSetting, *setting)
+		}
 		Relay(c, types.RelayFormatClaude)
 	})
 	gateway := httptest.NewServer(engine)
@@ -65,6 +86,23 @@ func TestRelayKeepAliveDuringImagePreparation(t *testing.T) {
 
 	body := `{"model":"claude-sonnet-4-20250514","max_tokens":16,"stream":true,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"` + imageServer.URL + `"}}]}]}`
 	client := &http.Client{Timeout: 4 * time.Second}
+	if !wantPing {
+		// Keep image preparation blocked past the first scheduled ping. The
+		// client must time out waiting for headers rather than receiving SSE.
+		client.Timeout = 2500 * time.Millisecond
+		response, err := client.Post(gateway.URL+"/v1/messages", "application/json", strings.NewReader(body))
+		if response != nil {
+			response.Body.Close()
+		}
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Nil(t, response)
+		select {
+		case <-imageRequested:
+		default:
+			t.Fatal("the request never reached image preparation")
+		}
+		return
+	}
 	response, err := client.Post(gateway.URL+"/v1/messages", "application/json", strings.NewReader(body))
 	require.NoError(t, err, "the gateway must send keepalive while its image download is blocked")
 	defer response.Body.Close()

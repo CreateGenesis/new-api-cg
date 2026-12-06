@@ -369,7 +369,8 @@ func (w *channelOutputRecorder) finish(c *gin.Context, info *relaycommon.RelayIn
 		if w.cacheWrite != nil {
 			view := w.settleCacheWrite(c, info, usage, body)
 			body = patchCacheWritePayload(w.format, body, view, w.cacheWrite.TTL())
-			if w.format == types.RelayFormatOpenAI && view != nil {
+			w.reportSimulatedMshUsage(info, view)
+			if w.format == types.RelayFormatOpenAI && view != nil && !info.MshCacheWriteHeadersEnabled() {
 				w.header.Set(cacheWrite5mHeader, strconv.Itoa(cacheWrite5m(view)))
 				w.header.Set(cacheWrite1hHeader, strconv.Itoa(view.ClaudeCacheCreation1hTokens))
 			}
@@ -394,6 +395,7 @@ func (w *channelOutputRecorder) finish(c *gin.Context, info *relaycommon.RelayIn
 			info.SimulatedCacheWriteAudit = map[string]any{"source": "upstream", "bypass_reason": "stream_buffer_limit"}
 		default:
 			cacheWriteUsage = w.settleCacheWrite(c, info, usage, w.streamTail.Bytes())
+			w.reportSimulatedMshUsage(info, cacheWriteUsage)
 		}
 	}
 	if !w.committed {

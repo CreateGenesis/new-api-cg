@@ -162,6 +162,9 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		}
 	}
 
+	msh := beginMshResponse(c, info, httpResp)
+	defer msh.close(c)
+
 	recorder := beginSimulatedModelCacheRecorder(c, info, cacheAttempt)
 	usage, openaiErr := adaptor.DoResponse(c, resp.(*http.Response), info)
 	if openaiErr != nil {
@@ -177,6 +180,10 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 			return policyErr
 		}
 	}
+	if err := msh.deliver(c, info); err != nil {
+		return err
+	}
+
 	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
 	return nil
 }

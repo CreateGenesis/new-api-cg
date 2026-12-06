@@ -25,6 +25,7 @@ type ChannelSettings struct {
 	SystemPrompt              string                        `json:"system_prompt,omitempty"`
 	SystemPromptOverride      bool                          `json:"system_prompt_override,omitempty"`
 	HeaderRewrite             *ChannelHeaderRewriteSettings `json:"header_rewrite,omitempty"`
+	MshCacheWriteHeaders      bool                          `json:"msh_cache_write_headers,omitempty"`
 	ResponsesWebSocketEnabled bool                          `json:"responses_websocket_enabled,omitempty"`
 	// TaskExtendPluginKeys lists the task plugins a New API channel (type 60)
 	// is extended with. The upstream gateway may host many plugins, so the
