@@ -179,8 +179,8 @@ func TestSimulatedCacheWriteChatRelay(t *testing.T) {
 	}{
 		{name: "local 1h", cacheOption: `{"mode":"implicit","ttl":"1h"}`, channel: 30, wantQuota: 606, write1h: 256},
 		{name: "default 5m", channel: 31, wantQuota: 350, write5m: 256},
-		{name: "local 5m SSE headers", channel: 38, stream: true, wantQuota: 350, write5m: 256},
-		{name: "local 1h SSE headers", channel: 39, stream: true, cacheOption: `{"mode":"implicit","ttl":"1h"}`, wantQuota: 606, write1h: 256},
+		{name: "local 5m SSE", channel: 38, stream: true, wantQuota: 350, write5m: 256},
+		{name: "local 1h SSE", channel: 39, stream: true, cacheOption: `{"mode":"implicit","ttl":"1h"}`, wantQuota: 606, write1h: 256},
 		{name: "upstream owns write", cacheOption: `{"ttl":"5m"}`, channel: 32, nativeWrite: true, wantQuota: 606, write1h: 256},
 		{name: "invalid TTL", cacheOption: `{"ttl":"30m"}`, channel: 33},
 		{name: "upstream failure", channel: 34, upstreamStatus: http.StatusBadGateway},
@@ -279,8 +279,13 @@ func TestSimulatedCacheWriteChatRelay(t *testing.T) {
 			assert.Equal(t, []int{test.wantQuota}, settler.settled)
 			result := response.Result()
 			defer result.Body.Close()
-			assert.Equal(t, fmt.Sprint(test.write5m), result.Header.Get(cacheWrite5mHeader))
-			assert.Equal(t, fmt.Sprint(test.write1h), result.Header.Get(cacheWrite1hHeader))
+			if test.stream {
+				assert.Empty(t, result.Header.Get(cacheWrite5mHeader))
+				assert.Empty(t, result.Header.Get(cacheWrite1hHeader))
+			} else {
+				assert.Equal(t, fmt.Sprint(test.write5m), result.Header.Get(cacheWrite5mHeader))
+				assert.Equal(t, fmt.Sprint(test.write1h), result.Header.Get(cacheWrite1hHeader))
+			}
 			payload := response.Body.Bytes()
 			if test.stream {
 				assert.Contains(t, response.Body.String(), "data: [DONE]\n\n")
@@ -318,9 +323,9 @@ func TestMshBufferedResponseSpill(t *testing.T) {
 
 			const header = "Msh-Usage-Cache-Write-Tokens-1h"
 			writer.WriteHeader(http.StatusAccepted)
-			writer.Header().Set("Content-Type", "text/event-stream")
-			prefix := strings.Repeat("data: worker\n\n", 8*1024)
-			trailer := strings.Repeat("data: usage\n\n", 16*1024) + "data: [DONE]\n\n"
+			writer.Header().Set("Content-Type", "application/json")
+			prefix := `{"text":"` + strings.Repeat("worker", 16*1024)
+			trailer := strings.Repeat("usage", 40*1024) + `"}`
 			written, err := writer.WriteString(prefix)
 			require.NoError(t, err)
 			require.Len(t, prefix, written)
@@ -431,23 +436,29 @@ func TestMshCacheWriteHeadersChatRelay(t *testing.T) {
 		writeBoth    = `,"prompt_tokens_details":{"cache_write_tokens":256},"cache_creation":{"ephemeral_5m_input_tokens":128,"ephemeral_1h_input_tokens":128}`
 		writeTotal   = `,"prompt_tokens_details":{"cache_write_tokens":256}`
 		writeZero    = `,"prompt_tokens_details":{"cache_write_tokens":0}`
+		flatSplit    = writeTotal + `,"claude_cache_creation_5_m_tokens":256,"claude_cache_creation_1_h_tokens":0`
+		flatDefaults = writeTotal + `,"claude_cache_creation_5_m_tokens":0,"claude_cache_creation_1_h_tokens":0`
 		invalidSplit = `,"prompt_tokens_details":{"cache_write_tokens":256},"cache_creation":{"ephemeral_5m_input_tokens":-1,"ephemeral_1h_input_tokens":257}`
 	)
 
 	for _, test := range []struct {
-		name, cacheUsage, in5m, in1h, want5m, want1h string
-		stream, includeUsage, disabled               bool
+		name, cacheUsage, in5m, in1h, alias5m, want5m, want1h string
+		stream, includeUsage, omitOptions, disabled           bool
 	}{
 		{name: "JSON real split overrides requested TTL", cacheUsage: write5m, want5m: "256", want1h: "0"},
 		{name: "JSON preserves native headers", cacheUsage: write5m, in5m: "0", in1h: "256", want5m: "0", want1h: "256"},
 		{name: "JSON explicit zero total", cacheUsage: writeZero, want5m: "0", want1h: "0"},
+		{name: "JSON upstream flat counters", cacheUsage: flatSplit, want5m: "256", want1h: "0"},
+		{name: "JSON default flat zeros contradict the aggregate", cacheUsage: flatDefaults},
 		{name: "JSON invalid split", cacheUsage: invalidSplit},
 		{name: "JSON unknown split", cacheUsage: writeTotal},
 		{name: "JSON partial native header and total", cacheUsage: writeTotal, in5m: "64", want5m: "64", want1h: "192"},
-		{name: "SSE only native 1h header", stream: true, cacheUsage: writeTotal, in1h: "200", want5m: "56", want1h: "200"},
+		{name: "SSE only native 1h header", stream: true, includeUsage: true, cacheUsage: writeTotal, in1h: "200", want1h: "200"},
 		{name: "JSON missing cache usage"},
-		{name: "SSE actual split in terminal usage", stream: true, includeUsage: true, cacheUsage: writeBoth, want5m: "128", want1h: "128"},
-		{name: "SSE client opts out of usage", stream: true, cacheUsage: write1h, want5m: "0", want1h: "256"},
+		{name: "SSE actual split in terminal usage", stream: true, includeUsage: true, cacheUsage: writeBoth},
+		{name: "SSE maps upstream alias to the first response", stream: true, alias5m: "128", want5m: "128"},
+		{name: "SSE client opts out of usage", stream: true, cacheUsage: write1h},
+		{name: "SSE client omits stream options", stream: true, omitOptions: true, cacheUsage: write1h},
 		{name: "SSE preserves native headers", stream: true, includeUsage: true, cacheUsage: write1h, in5m: "256", in1h: "0", want5m: "256", want1h: "0"},
 		{name: "SSE unknown split", stream: true, includeUsage: true, cacheUsage: writeTotal},
 		{name: "SSE disabled with usage", stream: true, includeUsage: true, cacheUsage: write5m, disabled: true},
@@ -456,8 +467,8 @@ func TestMshCacheWriteHeadersChatRelay(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			usage := `{"prompt_tokens":300,"completion_tokens":10,"total_tokens":310` + test.cacheUsage + `}`
 			captured := make(chan []byte, 1)
-			nativeStream := test.stream && test.in5m != "" && test.in1h != ""
 			firstFlush := make(chan struct{})
+			firstFlushBeforeUsage := make(chan struct{})
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body, err := io.ReadAll(r.Body)
 				if err != nil {
@@ -471,6 +482,9 @@ func TestMshCacheWriteHeadersChatRelay(t *testing.T) {
 				if test.in1h != "" {
 					w.Header().Set(header1h, test.in1h)
 				}
+				if test.alias5m != "" {
+					w.Header().Set("X-Vllm-Claude-Cache-Creation-5-M-Tokens", test.alias5m)
+				}
 				if !test.stream {
 					w.Header().Set("Content-Type", "application/json")
 					_, _ = fmt.Fprintf(w, `{"id":"chat-test","object":"chat.completion","model":%q,"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":%s}`, modelName, usage)
@@ -480,13 +494,13 @@ func TestMshCacheWriteHeadersChatRelay(t *testing.T) {
 				_, _ = fmt.Fprintf(w, `data: {"id":"chat-test","object":"chat.completion.chunk","model":%q,"choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":null}]}`+"\n\n", modelName)
 				_, _ = fmt.Fprintf(w, `data: {"id":"chat-test","object":"chat.completion.chunk","model":%q,"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`+"\n\n", modelName)
 				_ = http.NewResponseController(w).Flush()
-				if nativeStream {
-					// With both upstream headers, the first chunk reaches the client before usage is available.
-					select {
-					case <-firstFlush:
-					case <-r.Context().Done():
-						return
-					}
+				// The gateway must flush assistant content before the upstream
+				// releases the terminal usage frame.
+				select {
+				case <-firstFlush:
+					close(firstFlushBeforeUsage)
+				case <-r.Context().Done():
+					return
 				}
 				if gjson.GetBytes(body, "stream_options.include_usage").Bool() {
 					_, _ = fmt.Fprintf(w, `data: {"id":"chat-test","object":"chat.completion.chunk","model":%q,"choices":[],"usage":%s}`+"\n\n", modelName, usage)
@@ -496,11 +510,11 @@ func TestMshCacheWriteHeadersChatRelay(t *testing.T) {
 			defer upstream.Close()
 
 			body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hello"}],"prompt_cache_options":{"mode":"implicit","ttl":"1h"},"stream":%t`, modelName, test.stream)
-			if test.stream {
+			if test.stream && !test.omitOptions {
 				body += fmt.Sprintf(`,"stream_options":{"include_usage":%t}`, test.includeUsage)
 			}
 			c, info, response := newMshRelayTestContext(t, upstream.URL, "/v1/chat/completions", body+"}", types.RelayFormatOpenAI, constant.ChannelTypeOpenAI, !test.disabled)
-			if nativeStream {
+			if test.stream {
 				ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 				defer cancel()
 				c.Request = c.Request.WithContext(ctx)
@@ -518,7 +532,13 @@ func TestMshCacheWriteHeadersChatRelay(t *testing.T) {
 			assert.Equal(t, test.want1h, result.Header.Get(header1h))
 			assert.Contains(t, response.Body.String(), `"content":"ok"`)
 			if test.stream {
-				assert.Equal(t, test.includeUsage || !test.disabled, gjson.GetBytes(upstreamRequest, "stream_options.include_usage").Bool())
+				select {
+				case <-firstFlushBeforeUsage:
+				default:
+					t.Fatal("the upstream reached completion without seeing the assistant content flush")
+				}
+				assert.Equal(t, !test.omitOptions, gjson.GetBytes(upstreamRequest, "stream_options").Exists())
+				assert.Equal(t, test.includeUsage, gjson.GetBytes(upstreamRequest, "stream_options.include_usage").Bool())
 				assert.Contains(t, response.Body.String(), "data: [DONE]\n\n")
 				assert.Equal(t, test.includeUsage, strings.Contains(response.Body.String(), `"prompt_tokens":300`))
 			}
@@ -554,10 +574,10 @@ func TestMshCacheWriteHeadersResponsesAndMessagesRelay(t *testing.T) {
 		relay                                                                func(*gin.Context, *relaycommon.RelayInfo) *types.NewAPIError
 	}{
 		{"Responses JSON", "/v1/responses", "/v1/responses", responsesRequest, responses, "256", "0", `"text":"ok"`, types.RelayFormatOpenAIResponses, constant.ChannelTypeOpenAI, false, ResponsesHelper},
-		{"Responses SSE", "/v1/responses", "/v1/responses", responsesRequest, responsesStream, "256", "0", `"delta":"ok"`, types.RelayFormatOpenAIResponses, constant.ChannelTypeOpenAI, true, ResponsesHelper},
+		{"Responses SSE", "/v1/responses", "/v1/responses", responsesRequest, responsesStream, "", "", `"delta":"ok"`, types.RelayFormatOpenAIResponses, constant.ChannelTypeOpenAI, true, ResponsesHelper},
 		{"Messages JSON", "/v1/messages", "/v1/messages", messagesRequest, message, "32", "64", `"text":"ok"`, types.RelayFormatClaude, constant.ChannelTypeAnthropic, false, ClaudeHelper},
-		{"Messages SSE", "/v1/messages", "/v1/messages", messagesRequest, messagesStream, "32", "64", `"text":"ok"`, types.RelayFormatClaude, constant.ChannelTypeAnthropic, true, ClaudeHelper},
-		{"Messages upstream to Chat Completions SSE", "/v1/chat/completions", "/v1/messages", chatRequest, messagesStream, "32", "64", `"content":"ok"`, types.RelayFormatOpenAI, constant.ChannelTypeAnthropic, true, TextHelper},
+		{"Messages SSE", "/v1/messages", "/v1/messages", messagesRequest, messagesStream, "", "", `"text":"ok"`, types.RelayFormatClaude, constant.ChannelTypeAnthropic, true, ClaudeHelper},
+		{"Messages upstream to Chat Completions SSE", "/v1/chat/completions", "/v1/messages", chatRequest, messagesStream, "", "", `"content":"ok"`, types.RelayFormatOpenAI, constant.ChannelTypeAnthropic, true, TextHelper},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

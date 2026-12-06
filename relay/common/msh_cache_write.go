@@ -74,16 +74,27 @@ func (m *MshCacheWriteUsage) Observe(payload string) {
 		totalField = usage.Get("cache_creation_input_tokens")
 	}
 	total, validTotal := cacheTokenCount(totalField)
-	if !split.Exists() && !totalField.Exists() {
+	short := split.Get("ephemeral_5m_input_tokens")
+	long := split.Get("ephemeral_1h_input_tokens")
+	if !split.Exists() {
+		short = usage.Get("claude_cache_creation_5_m_tokens")
+		long = usage.Get("claude_cache_creation_1_h_tokens")
+		// Some upstream DTOs always serialize flat counters with zero defaults.
+		if validTotal && total > 0 && (!short.Exists() || short.Raw == "0") && (!long.Exists() || long.Raw == "0") {
+			short, long = gjson.Result{}, gjson.Result{}
+		}
+	}
+	hasSplit := split.Exists() || short.Exists() || long.Exists()
+	if !hasSplit && !totalField.Exists() {
 		return
 	}
 	previous5m, previous1h := m.FiveMinutes, m.OneHour
 	m.FiveMinutes, m.OneHour = "", ""
 	m.total = ""
-	if totalField.Exists() && !validTotal {
+	if totalField.Exists() && !validTotal || split.Exists() && !split.IsObject() {
 		return
 	}
-	if !split.Exists() {
+	if !hasSplit {
 		m.total = strconv.FormatInt(total, 10)
 		switch {
 		case total == 0:
@@ -102,11 +113,6 @@ func (m *MshCacheWriteUsage) Observe(payload string) {
 		}
 		return
 	}
-	if !split.IsObject() {
-		return
-	}
-	short := split.Get("ephemeral_5m_input_tokens")
-	long := split.Get("ephemeral_1h_input_tokens")
 	a, has5m := cacheTokenCount(short)
 	b, has1h := cacheTokenCount(long)
 	if short.Exists() && !has5m || long.Exists() && !has1h {

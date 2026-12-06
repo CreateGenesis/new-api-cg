@@ -628,6 +628,7 @@ func (info *RelayInfo) BeginUpstreamAttempt(c *gin.Context) {
 	info.SimulatedModelCacheInfo = nil
 	info.SimulatedCacheWriteSettled = false
 	info.SimulatedCacheWriteAudit = nil
+	info.MshCacheWriteUsage = nil
 	info.UsageTokenLimitAudit = nil
 	info.UsageEstimationAudit = nil
 	info.RequestConversionChain = nil

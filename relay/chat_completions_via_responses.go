@@ -199,7 +199,7 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 		return nil, newApiErr
 	}
 
-	msh := beginMshResponse(c, info, httpResp)
+	msh := beginMshResponse(c, info, httpResp, clientStream)
 	defer msh.close(c)
 
 	recorder := beginSimulatedModelCacheRecorder(c, info, cacheAttempt, httpResp)

@@ -19,7 +19,7 @@ const (
 	mshResponseLimit       = 128 << 20
 )
 
-// mshResponseWriter holds the response until the upstream has supplied its cache usage.
+// mshResponseWriter holds a JSON response until its cache usage is known.
 type mshResponseWriter struct {
 	gin.ResponseWriter
 	header          http.Header

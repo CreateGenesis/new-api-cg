@@ -15,18 +15,27 @@ import (
 type mshResponse struct {
 	downstream gin.ResponseWriter
 	buffer     *mshResponseWriter
-	upstream   http.Header
+	upstream5m string
+	upstream1h string
 }
 
-func beginMshResponse(c *gin.Context, info *relaycommon.RelayInfo, upstream *http.Response) *mshResponse {
+func beginMshResponse(c *gin.Context, info *relaycommon.RelayInfo, upstream *http.Response, stream bool) *mshResponse {
 	if !info.MshCacheWriteHeadersEnabled() || upstream == nil || c.Writer.Written() {
 		return nil
 	}
-	m := &mshResponse{downstream: c.Writer, upstream: upstream.Header}
-	if upstream.Header.Get(cacheWrite5mHeader) != "" && upstream.Header.Get(cacheWrite1hHeader) != "" {
-		// The provider already supplied both counters. Start streaming immediately.
-		c.Header(cacheWrite5mHeader, upstream.Header.Get(cacheWrite5mHeader))
-		c.Header(cacheWrite1hHeader, upstream.Header.Get(cacheWrite1hHeader))
+	short, long := mshUpstreamHeaders(upstream.Header)
+	if stream && short == "" && long == "" {
+		return nil
+	}
+	m := &mshResponse{downstream: c.Writer, upstream5m: short, upstream1h: long}
+	if stream || short != "" && long != "" {
+		// SSE can only carry counters known before its first flush.
+		if short != "" {
+			c.Header(cacheWrite5mHeader, short)
+		}
+		if long != "" {
+			c.Header(cacheWrite1hHeader, long)
+		}
 		return m
 	}
 	info.MshCacheWriteUsage = &relaycommon.MshCacheWriteUsage{}
@@ -47,7 +56,7 @@ func (m *mshResponse) deliver(c *gin.Context, info *relaycommon.RelayInfo) *type
 	if info.StreamStatus != nil && info.StreamStatus.IsInterrupted() {
 		usage = relaycommon.MshCacheWriteUsage{}
 	}
-	short, long := usage.WithNative(m.upstream.Get(cacheWrite5mHeader), m.upstream.Get(cacheWrite1hHeader))
+	short, long := usage.WithNative(m.upstream5m, m.upstream1h)
 	if short != "" {
 		m.buffer.Header().Set(cacheWrite5mHeader, short)
 	}

@@ -395,7 +395,6 @@ func (w *channelOutputRecorder) finish(c *gin.Context, info *relaycommon.RelayIn
 			info.SimulatedCacheWriteAudit = map[string]any{"source": "upstream", "bypass_reason": "stream_buffer_limit"}
 		default:
 			cacheWriteUsage = w.settleCacheWrite(c, info, usage, w.streamTail.Bytes())
-			w.reportSimulatedMshUsage(info, cacheWriteUsage)
 		}
 	}
 	if !w.committed {

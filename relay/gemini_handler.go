@@ -162,7 +162,7 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		}
 	}
 
-	msh := beginMshResponse(c, info, httpResp)
+	msh := beginMshResponse(c, info, httpResp, info.IsStream)
 	defer msh.close(c)
 
 	recorder := beginSimulatedModelCacheRecorder(c, info, cacheAttempt)

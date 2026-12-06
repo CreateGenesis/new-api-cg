@@ -100,12 +100,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		request.StreamOptions = nil
 	} else {
 		// 如果支持StreamOptions，且请求中没有设置StreamOptions，根据配置文件设置StreamOptions
-		if info.MshCacheWriteHeadersEnabled() {
-			if request.StreamOptions == nil {
-				request.StreamOptions = &dto.StreamOptions{}
-			}
-			request.StreamOptions.IncludeUsage = true
-		} else if constant.ForceStreamOption || simulatedCacheWriteEnabled(info) {
+		if constant.ForceStreamOption || simulatedCacheWriteEnabled(info) {
 			request.StreamOptions = &dto.StreamOptions{
 				IncludeUsage: true,
 			}
@@ -273,7 +268,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		}
 	}
 
-	msh := beginMshResponse(c, info, httpResp)
+	msh := beginMshResponse(c, info, httpResp, info.IsStream)
 	defer msh.close(c)
 
 	recorder := beginSimulatedModelCacheRecorder(c, info, cacheAttempt, httpResp)

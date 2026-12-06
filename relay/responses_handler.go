@@ -84,7 +84,7 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		}
 	}
 
-	msh := beginMshResponse(c, info, httpResp)
+	msh := beginMshResponse(c, info, httpResp, info.IsStream || httpResp != nil && isResponsesEventStreamContentType(httpResp.Header.Get("Content-Type")))
 	defer msh.close(c)
 
 	recorder := beginSimulatedModelCacheRecorder(c, info, cacheAttempt, httpResp)
